@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Traffic shockwave — the jam that moves backwards</title>
+<style>
+  :root {
+    --bg:#0D1117; --panel:#151B22; --line:#242D37; --text:#E6EAEE; --muted:#7A8593;
+    --free:#43B36B; --jam:#C8503E; --wave:#D6A23A; --car:#E6EAEE;
+    --mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    --display: ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--text); font-family:var(--display); line-height:1.5; padding:clamp(16px,3vw,40px); }
+  .wrap { max-width:1080px; margin:0 auto; background:var(--panel); border:1px solid var(--line); border-radius:5px; overflow:hidden; }
+  header { padding:clamp(20px,3vw,34px); border-bottom:1px solid var(--line); }
+  .eyebrow { font-family:var(--mono); font-size:11px; letter-spacing:.2em; text-transform:uppercase; color:var(--wave); margin-bottom:12px; }
+  h1 { font-size:clamp(23px,3.6vw,38px); font-weight:800; letter-spacing:-.02em; line-height:1.1; max-width:20ch; }
+  h1 em { font-style:normal; color:var(--jam); }
+  .standfirst { margin-top:14px; max-width:64ch; color:var(--muted); font-size:15px; }
+  .body { padding:20px clamp(20px,3vw,34px); }
+  canvas { display:block; width:100%; height:auto; border-radius:4px; }
+
+  .hud { display:flex; gap:14px; flex-wrap:wrap; margin:18px 0; }
+  .card { flex:1; min-width:150px; border:1px solid var(--line); border-radius:4px; padding:12px 14px; }
+  .card .k { font-family:var(--mono); font-size:10px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); }
+  .card .v { font-family:var(--mono); font-size:22px; font-weight:700; margin-top:3px; }
+  .card .v.wave { color:var(--wave); } .card .v.jam { color:var(--jam); }
+
+  .controls { display:flex; gap:18px; flex-wrap:wrap; align-items:center; }
+  .control { flex:1; min-width:200px; }
+  .control label { display:flex; justify-content:space-between; font-family:var(--mono); font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); margin-bottom:6px; }
+  .control label b { color:var(--text); letter-spacing:0; }
+  input[type=range] { width:100%; -webkit-appearance:none; appearance:none; height:2px; background:var(--line); outline:none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; appearance:none; width:15px; height:15px; border-radius:50%; background:var(--wave); cursor:pointer; }
+  input[type=range]::-moz-range-thumb { width:15px; height:15px; border-radius:50%; background:var(--wave); border:0; cursor:pointer; }
+  button { font-family:var(--mono); font-size:11px; padding:10px 16px; background:var(--wave); color:#2a1d00; border:0; border-radius:3px; cursor:pointer; font-weight:700; }
+  button:focus-visible { outline:2px solid var(--text); outline-offset:2px; }
+
+  .verdict { margin-top:14px; padding:12px 14px; border:1px solid var(--line); border-radius:3px; font-size:13px; color:var(--muted); }
+  .verdict b { color:var(--text); } .verdict .back { color:var(--jam); }
+
+  footer { border-top:1px solid var(--line); padding:14px clamp(20px,3vw,34px); font-family:var(--mono); font-size:11px; color:var(--muted); display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+  footer a { color:var(--free); }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <div class="eyebrow">Kinematic wave model · LWR</div>
+    <h1>The jam travels <em>backwards</em> — and reaches you before the cars that caused it.</h1>
+    <p class="standfirst">
+      A bottleneck forms a jam. The jam doesn't sit still and doesn't move with the
+      cars — it races upstream, against traffic, at a speed set by the flow-density
+      curve, not by any vehicle. Watch the wall of brake lights move back up the road.
+    </p>
+  </header>
+
+  <div class="body">
+    <canvas id="c" width="820" height="360"></canvas>
+
+    <div class="hud">
+      <div class="card"><div class="k">Shockwave speed</div><div class="v jam" id="v-wave">—</div></div>
+      <div class="card"><div class="k">Queue length now</div><div class="v" id="v-queue">—</div></div>
+      <div class="card"><div class="k">Cars in jam vs free</div><div class="v" id="v-speeds">—</div></div>
+    </div>
+
+    <div class="controls">
+      <div class="control">
+        <label for="up">Upstream density <b><span id="up-v">50</span> veh/km</b></label>
+        <input type="range" id="up" min="10" max="95" value="50" step="1">
+      </div>
+      <div class="control">
+        <label for="down">Bottleneck density <b><span id="down-v">180</span> veh/km</b></label>
+        <input type="range" id="down" min="105" max="195" value="180" step="1">
+      </div>
+      <button id="replay">↻ replay</button>
+    </div>
+
+    <div class="verdict" id="verdict">—</div>
+  </div>
+
+  <footer>
+    <span>Greenshields fundamental diagram · wave speed = chord slope</span>
+    <span><a href="https://github.com/SINGHL25/incident-shockwave-model">incident-shockwave-model</a></span>
+  </footer>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const VF = 60, KJ = 200;                       // free-flow km/h, jam density
+  const speed = k => VF*(1-k/KJ);
+  const flow  = k => k*speed(k);
+
+  let kUp = 50, kDown = 180, t0 = performance.now();
+
+  function waveSpeed() {
+    const dq = flow(kDown)-flow(kUp), dk = kDown-kUp;
+    return Math.abs(dk)<1e-9 ? 0 : dq/dk;         // km/h, negative = upstream
+  }
+
+  const cv=document.getElementById("c"), ctx=cv.getContext("2d");
+  // Space-time diagram: x = position along road (0..3km), y = time (downwards).
+  const PADL=54, PADR=20, PADT=24, PADB=40;
+  const PW=cv.width-PADL-PADR, PH=cv.height-PADT-PADB;
+  const ROAD_KM = 3, BOTTLENECK_KM = 2.4, SIM_MIN = 6;   // 6 minutes shown
+
+  function draw(now) {
+    const w = waveSpeed();                        // km/h
+    const elapsedMin = Math.min(SIM_MIN, (now-t0)/1000 * 1.2);  // 1.2 sim-min/s
+    ctx.clearRect(0,0,cv.width,cv.height);
+
+    const X = km => PADL + (km/ROAD_KM)*PW;
+    const Y = min => PADT + (min/SIM_MIN)*PH;
+
+    // free-flow region (whole road, tinted green)
+    ctx.fillStyle="rgba(67,179,107,.06)"; ctx.fillRect(PADL,PADT,PW,PH);
+
+    // bottleneck line
+    ctx.strokeStyle="#3A4450"; ctx.setLineDash([4,5]); ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(X(BOTTLENECK_KM),PADT); ctx.lineTo(X(BOTTLENECK_KM),PADT+PH); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle="#7A8593"; ctx.font="10px ui-monospace,Consolas,monospace"; ctx.textAlign="center";
+    ctx.fillText("bottleneck", X(BOTTLENECK_KM), PADT-8);
+
+    // The jam region: a triangle in space-time. The bottleneck starts jamming
+    // at t=0; the back of the queue moves upstream at |w| km/h (negative wave).
+    // Position of queue back at time t (min): BOTTLENECK - |w|*(t/60)
+    const wKmPerMin = Math.abs(w)/60;
+    const jamPts = [];
+    for (let m=0;m<=elapsedMin;m+=0.1) {
+      const back = BOTTLENECK_KM - wKmPerMin*m;
+      jamPts.push([X(Math.max(0,back)), Y(m)]);
+    }
+    // jam polygon: from bottleneck top, down its right edge, along the wave front
+    ctx.beginPath();
+    ctx.moveTo(X(BOTTLENECK_KM), Y(0));
+    ctx.lineTo(X(BOTTLENECK_KM), Y(elapsedMin));
+    for (let i=jamPts.length-1;i>=0;i--) ctx.lineTo(jamPts[i][0], jamPts[i][1]);
+    ctx.closePath();
+    ctx.fillStyle="rgba(200,80,62,.18)"; ctx.fill();
+
+    // wave front line (the moving wall of brake lights)
+    ctx.strokeStyle="#D6A23A"; ctx.lineWidth=2.5;
+    ctx.beginPath();
+    jamPts.forEach((p,i)=> i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));
+    ctx.stroke();
+
+    // car trajectories: cars enter left, move right at free-flow speed until
+    // they hit the wave front, then crawl at jam speed. Classic space-time lines.
+    ctx.lineWidth=1;
+    const vFreeKmMin = speed(kUp)/60, vJamKmMin = speed(kDown)/60;
+    for (let launch=-4; launch<=SIM_MIN; launch+=0.6) {
+      ctx.strokeStyle="rgba(230,234,238,.5)";
+      ctx.beginPath();
+      let pos=0, m=launch, started=false;
+      for (; m<=elapsedMin; m+=0.08) {
+        if (m<launch) continue;
+        const dt=0.08;
+        const waveBack = BOTTLENECK_KM - wKmPerMin*Math.max(0,m);
+        const inJam = pos>=waveBack && pos<BOTTLENECK_KM;
+        pos += (inJam?vJamKmMin:vFreeKmMin)*dt;
+        if (pos>ROAD_KM) break;
+        const px=X(pos), py=Y(m);
+        if (!started){ctx.moveTo(px,py);started=true;} else ctx.lineTo(px,py);
+      }
+      ctx.stroke();
+    }
+
+    // axes
+    ctx.strokeStyle="#242D37"; ctx.lineWidth=1;
+    ctx.fillStyle="#7A8593"; ctx.font="10px ui-monospace,Consolas,monospace";
+    ctx.textAlign="right"; ctx.textBaseline="middle";
+    for (let m=0;m<=SIM_MIN;m+=2) ctx.fillText(m+"min", PADL-6, Y(m));
+    ctx.textAlign="center"; ctx.textBaseline="alphabetic";
+    for (let km=0;km<=ROAD_KM;km+=1) ctx.fillText(km+"km", X(km), PADT+PH+22);
+    ctx.save(); ctx.translate(14, PADT+PH/2); ctx.rotate(-Math.PI/2);
+    ctx.font="600 10px ui-monospace,Consolas,monospace"; ctx.fillText("TIME ↓", 0, 0); ctx.restore();
+
+    // direction-of-travel arrow
+    ctx.fillStyle="#43B36B"; ctx.textAlign="left"; ctx.font="600 10px ui-monospace,Consolas,monospace";
+    ctx.fillText("traffic flows →", PADL+4, PADT+12);
+    ctx.fillStyle="#D6A23A"; ctx.textAlign="right";
+    ctx.fillText("← jam grows this way", PADL+PW-4, PADT+PH-8);
+
+    report(w, elapsedMin);
+    if (elapsedMin < SIM_MIN) requestAnimationFrame(draw);
+  }
+
+  function report(w, elapsedMin) {
+    document.getElementById("v-wave").textContent = w.toFixed(1)+" km/h";
+    const qlen = (Math.abs(w)/60*elapsedMin);
+    document.getElementById("v-queue").textContent = qlen.toFixed(2)+" km";
+    document.getElementById("v-speeds").textContent =
+      speed(kDown).toFixed(0)+" / "+speed(kUp).toFixed(0)+" km/h";
+
+    const v = document.getElementById("verdict");
+    if (w < -0.5) {
+      v.innerHTML = `The wave speed is <b>${w.toFixed(1)} km/h</b> — <span class="back">negative, so the jam moves backwards</span>. Cars in the jam crawl at ${speed(kDown).toFixed(0)} km/h; upstream traffic does ${speed(kUp).toFixed(0)}. The wave matches neither — it's the chord slope on the flow-density curve, a different number entirely, and it's why a driver 2 km back hits the queue before any jammed car reaches them.`;
+    } else if (w > 0.5) {
+      v.innerHTML = `Wave speed <b>${w.toFixed(1)} km/h</b> — positive, so this boundary washes <b>forward</b>. With both states below the road's critical density (100 veh/km), adding cars still raises throughput, so the front moves with traffic rather than against it.`;
+    } else {
+      v.innerHTML = `Wave speed near zero — a nearly stationary boundary. The two states carry almost the same flow, so the front barely moves.`;
+    }
+  }
+
+  const bind=(id,vid,set)=>{const e=document.getElementById(id);e.addEventListener("input",()=>{set(+e.value);document.getElementById(vid).textContent=e.value;t0=performance.now();});};
+  bind("up","up-v",v=>kUp=v);
+  bind("down","down-v",v=>kDown=v);
+  document.getElementById("replay").onclick=()=>{t0=performance.now();requestAnimationFrame(draw);};
+
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
